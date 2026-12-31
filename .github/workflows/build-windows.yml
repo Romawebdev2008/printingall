@@ -1,0 +1,206 @@
+name: Build Windows Installer (Clean Win7/Win10/Win11)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Create a GitHub Release with direct .exe download links
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: Optional release tag (e.g. v2.0.1)
+        required: false
+        type: string
+        default: ""
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PRINTING_ALL_QT: "pyqt5"
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v7
+
+      - name: Verify clean source tree (no prebuilt binaries or pycache)
+        shell: pwsh
+        run: |
+          $caches = Get-ChildItem -Path . -Directory -Recurse -Force -Filter "__pycache__" -ErrorAction SilentlyContinue
+          foreach ($dir in $caches) {
+            Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+          }
+          $bins = Get-ChildItem -Path . -File -Recurse -Force -Include "*.exe", "*.dll", "*.pyd" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' }
+          if ($bins) {
+            Write-Host "Found forbidden prebuilt binaries in source tree:"
+            $bins | ForEach-Object { Write-Host "  - $($_.FullName)" }
+            exit 1
+          }
+          Write-Host "[OK] Source tree is 100% clean (no .exe, .dll, or .pyd files)."
+
+      - name: Set up Python 3.8.10 (Universal Win7 / Win10 Lite / Win11)
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.8.10"
+          architecture: "x64"
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: |
+          python --version
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r requirements.txt
+          python -B -c "from src.qt_compat import QT_API; import pypdfium2, PIL, numpy, requests, certifi, win32print, PyInstaller; print('QT_API =', QT_API); assert QT_API == 'pyqt5'"
+
+      - name: Ensure NSIS 3.x is available
+        shell: pwsh
+        run: |
+          $nsisCmd = Get-Command makensis -ErrorAction SilentlyContinue
+          if ($nsisCmd) {
+            $nsisDir = Split-Path -Parent $nsisCmd.Source
+          } elseif (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+            $nsisDir = "C:\Program Files (x86)\NSIS"
+          } elseif (Test-Path "C:\Program Files\NSIS\makensis.exe") {
+            $nsisDir = "C:\Program Files\NSIS"
+          } else {
+            Write-Host "[INFO] NSIS not found, installing via Chocolatey..."
+            choco install nsis -y --no-progress
+            if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+              $nsisDir = "C:\Program Files (x86)\NSIS"
+            } elseif (Test-Path "C:\Program Files\NSIS\makensis.exe") {
+              $nsisDir = "C:\Program Files\NSIS"
+            } else {
+              Write-Error "Failed to locate makensis.exe after installation."
+              exit 1
+            }
+          }
+          $nsisDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $nsisDir "makensis.exe") /VERSION
+
+      - name: Build sealed PrintingAllPro.exe and PrintingAllPro_Portable.exe
+        shell: pwsh
+        run: |
+          python -B installer_builder/build_exe.py
+
+      - name: Compile native Win32 NSIS Installer (PrintingAllPro_Setup.exe)
+        shell: pwsh
+        run: |
+          python -B installer_builder/build_setup_installer.py
+
+      - name: Stage artifacts and generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $stageScript = @'
+          import hashlib
+          import os
+          import shutil
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path('installer_builder').resolve()))
+          import build_exe
+
+          release_dir = build_exe.RELEASE_DIR
+          setup_src = release_dir / 'PrintingAllPro_Setup.exe'
+          portable_src = release_dir / 'PrintingAllPro_Portable.exe'
+
+          for src in (setup_src, portable_src):
+              if not src.is_file():
+                  raise FileNotFoundError(f'Missing expected build output: {src}')
+
+          stage_dir = Path('release_artifacts')
+          if stage_dir.exists():
+              shutil.rmtree(stage_dir)
+          stage_dir.mkdir(parents=True, exist_ok=True)
+
+          checksum_lines = []
+          summary_rows = []
+          for src in (setup_src, portable_src):
+              dst = stage_dir / src.name
+              shutil.copy2(src, dst)
+              h = hashlib.sha256()
+              with dst.open('rb') as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b''):
+                      h.update(chunk)
+              digest = h.hexdigest()
+              size_mb = dst.stat().st_size / (1024 * 1024)
+              checksum_lines.append(f'{digest}  {dst.name}')
+              summary_rows.append(f'| `{dst.name}` | {size_mb:.2f} MB | `{digest}` |')
+              print(f'[STAGED] {dst.name} ({size_mb:.2f} MB) SHA256={digest}')
+
+          (stage_dir / 'SHA256SUMS.txt').write_text('\n'.join(checksum_lines) + '\n', encoding='utf-8')
+
+          summary_path = os.environ.get('GITHUB_STEP_SUMMARY')
+          if summary_path:
+              md = [
+                  '## Printing All Pro — Clean Windows Build Artifacts',
+                  '',
+                  '| File | Size | SHA-256 |',
+                  '| --- | ---: | --- |',
+                  *summary_rows,
+                  '',
+              ]
+              with open(summary_path, 'a', encoding='utf-8') as sf:
+                  sf.write('\n'.join(md))
+          '@
+          python -B -c $stageScript
+
+      - name: Upload PrintingAllPro_Setup.exe
+        uses: actions/upload-artifact@v7
+        with:
+          path: release_artifacts/PrintingAllPro_Setup.exe
+          archive: false
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Upload PrintingAllPro_Portable.exe
+        uses: actions/upload-artifact@v7
+        with:
+          path: release_artifacts/PrintingAllPro_Portable.exe
+          archive: false
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Upload SHA256SUMS.txt
+        uses: actions/upload-artifact@v7
+        with:
+          path: release_artifacts/SHA256SUMS.txt
+          archive: false
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (on v* tag or manual opt-in)
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if ("${{ github.ref }}" -like "refs/tags/v*") {
+            $tag = "${{ github.ref_name }}"
+          } elseif ($env:INPUT_RELEASE_TAG -and $env:INPUT_RELEASE_TAG.Trim() -ne "") {
+            $tag = $env:INPUT_RELEASE_TAG.Trim()
+          } else {
+            $tag = "v2.0.0-build.${{ github.run_number }}"
+          }
+          Write-Host "[INFO] Publishing GitHub Release: $tag"
+          gh release create $tag `
+            release_artifacts/PrintingAllPro_Setup.exe `
+            release_artifacts/PrintingAllPro_Portable.exe `
+            release_artifacts/SHA256SUMS.txt `
+            --title "Printing All Pro $tag" `
+            --generate-notes `
+            --latest
