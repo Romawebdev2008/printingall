@@ -1,0 +1,18 @@
+# Core GUI & Rendering
+# Note: Use PyQt5==5.15.10 on Python 3.8 (.venv_win7) for universal Win7 / Win10 Lite builds,
+# or PyQt6>=6.6.0 on Python 3.10+ for modern development.
+PyQt5==5.15.10; python_version < "3.10"
+PyQt6>=6.6.0; python_version >= "3.10"
+pypdfium2>=4.26.0
+Pillow>=10.0.0
+
+# National ID Card Vision & Perspective Auto-Crop (Pure NumPy + Pillow — ZERO OpenCV/mfplat.dll!)
+numpy>=1.24.0
+
+# Cloud Subscription & Windows System Integration (Pure-Python vault cipher — zero Rust/cryptography needed!)
+requests>=2.31.0
+certifi>=2023.7.22
+pywin32>=306
+
+# Standalone EXE Packaging
+pyinstaller>=6.0.0
