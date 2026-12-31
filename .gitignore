@@ -1,0 +1,23 @@
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+.venv*/
+
+# Local runtime user files
+client_auth.json
+config.json
+print_history.json
+
+# PHP local SQLite runtime database & auto-secret
+php_site/storage/*.sqlite
+php_site/storage/*.sqlite-*
+php_site/storage/.server_secret
+
+# Build & distribution intermediates
+build_temp/
+build_tools/
+dist_app/
+release_artifacts/
+installer_builder/payload.zip
+*.spec
+البرنامج_الجاهز_للتثبيت/*.exe

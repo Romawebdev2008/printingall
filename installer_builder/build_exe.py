@@ -89,6 +89,37 @@ def _find_runtime_dlls(py_exe: Path) -> List[Path]:
     except Exception:
         pass
 
+    msvc_redist_dirs: List[Path] = []
+    ucrt_redist_dirs: List[Path] = []
+    for pf_var in ("ProgramFiles", "ProgramFiles(x86)"):
+        pf_val = os.environ.get(pf_var)
+        if not pf_val:
+            continue
+        pf_path = Path(pf_val)
+        vs_root = pf_path / "Microsoft Visual Studio"
+        if vs_root.is_dir():
+            for cand in sorted(
+                vs_root.glob("*/*/VC/Redist/MSVC/*/x64/Microsoft.VC14*.CRT"),
+                reverse=True,
+            ):
+                if cand.is_dir() and cand not in msvc_redist_dirs:
+                    msvc_redist_dirs.append(cand)
+        if pf_var == "ProgramFiles(x86)":
+            kits_redist = pf_path / "Windows Kits" / "10" / "Redist"
+            if kits_redist.is_dir():
+                for cand in sorted(
+                    kits_redist.glob("*/ucrt/DLLs/x64"),
+                    reverse=True,
+                ):
+                    if cand.is_dir() and cand not in ucrt_redist_dirs:
+                        ucrt_redist_dirs.append(cand)
+                unversioned_ucrt = kits_redist / "ucrt" / "DLLs" / "x64"
+                if unversioned_ucrt.is_dir() and unversioned_ucrt not in ucrt_redist_dirs:
+                    ucrt_redist_dirs.append(unversioned_ucrt)
+
+    search_dirs.extend(msvc_redist_dirs)
+    search_dirs.extend(ucrt_redist_dirs)
+
     for dll in dll_names:
         for folder in search_dirs:
             cand = folder / dll
@@ -97,9 +128,11 @@ def _find_runtime_dlls(py_exe: Path) -> List[Path]:
                 found.append(cand)
                 break
 
-    if downlevel.is_dir():
+    for dl_dir in [downlevel, *ucrt_redist_dirs]:
+        if not dl_dir.is_dir():
+            continue
         for pattern in ("api-ms-win-crt-*.dll", "api-ms-win-core-*.dll"):
-            for cand in sorted(downlevel.glob(pattern)):
+            for cand in sorted(dl_dir.glob(pattern)):
                 nm = cand.name.lower()
                 if nm == "api-ms-win-core-path-l1-1-0.dll":
                     continue
