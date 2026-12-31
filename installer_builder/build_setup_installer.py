@@ -62,25 +62,19 @@ def main() -> None:
                 f"Writing fresh sealed installer to: {out_setup.name}"
             )
 
-    stage_setup = APP_DIST.parent / out_setup.name
-    if stage_setup.exists():
-        stage_setup.unlink()
-
     print(f"[1/2] Compiling native Win32 NSIS installer using: {makensis}")
     res = subprocess.run(
         [
             str(makensis),
             "/INPUTCHARSET",
             "UTF8",
-            f"/DOUT_SETUP={stage_setup}",
+            f"/DOUT_SETUP={out_setup}",
             str(NSI_SCRIPT),
         ],
         cwd=str(BUILDER_DIR),
     )
     if res.returncode != 0:
         raise SystemExit(res.returncode)
-    assert stage_setup.exists(), f"{out_setup.name} was not generated at staging path!"
-    shutil.move(str(stage_setup), str(out_setup))
     assert out_setup.exists(), f"{out_setup.name} was not generated!"
 
     print(f"[2/2] Auditing {out_setup.name} to confirm ZERO .NET (mscoree.dll) dependency...")
